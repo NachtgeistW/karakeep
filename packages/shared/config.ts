@@ -16,6 +16,9 @@ const optionalStringBool = () =>
     .transform((s) => s === "true")
     .optional();
 
+const DEFAULT_TEXT_MODEL = "gpt-6-luna";
+const DEFAULT_IMAGE_MODEL = "gpt-6-luna";
+
 const allEnv = z.object({
   PORT: z.coerce.number().default(3000),
   WORKERS_HOST: z.string().default("127.0.0.1"),
@@ -66,6 +69,7 @@ const allEnv = z.object({
     .enum(["client_secret_basic", "client_secret_post"])
     .default("client_secret_basic"),
   OAUTH_PROVIDER_NAME: z.string().default("Custom Provider"),
+  MCP_SERVER_ENABLED: stringBool("false"),
   TURNSTILE_SITE_KEY: z.string().optional(),
   TURNSTILE_SECRET_KEY: z.string().optional(),
   OPENAI_API_KEY: z.string().optional(),
@@ -86,8 +90,8 @@ const allEnv = z.object({
   SEMANTIC_SEARCH_ENABLED: stringBool("true"),
   INFERENCE_JOB_TIMEOUT_SEC: z.coerce.number().default(30),
   INFERENCE_FETCH_TIMEOUT_SEC: z.coerce.number().default(300),
-  INFERENCE_TEXT_MODEL: z.string().default("gpt-6-luna"),
-  INFERENCE_IMAGE_MODEL: z.string().default("gpt-4o-mini"),
+  INFERENCE_TEXT_MODEL: z.string().default(DEFAULT_TEXT_MODEL),
+  INFERENCE_IMAGE_MODEL: z.string().default(DEFAULT_IMAGE_MODEL),
   EMBEDDING_ENABLE_AUTO_INDEXING: optionalStringBool(),
   EMBEDDING_OPENAI_API_KEY: z.string().optional(),
   EMBEDDING_OPENAI_BASE_URL: z.string().url().optional(),
@@ -283,6 +287,33 @@ const allEnv = z.object({
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
   STRIPE_PRICE_ID: z.string().optional(),
   STRIPE_YEARLY_PRICE_ID: z.string().optional(),
+  STRIPE_API_BASE_URL: z
+    .string()
+    .url()
+    .refine(
+      (s) => {
+        const url = new URL(s);
+        return (
+          (url.protocol === "http:" || url.protocol === "https:") &&
+          url.pathname === "/" &&
+          !url.search &&
+          !url.hash
+        );
+      },
+      {
+        message:
+          "STRIPE_API_BASE_URL must be an http(s) origin without a path, query, or hash",
+      },
+    )
+    .optional(),
+
+  // Referral program configuration (opt-in; requires Stripe billing)
+  REFERRALS_ENABLED: stringBool("false"),
+  REFERRALS_REWARD_CHECK_INTERVAL_SEC: z.coerce
+    .number()
+    .int()
+    .positive()
+    .optional(),
 
   // RevenueCat (mobile in-app purchases) configuration
   REVENUECAT_PROJECT_ID: z.string().optional(),
@@ -401,6 +432,9 @@ const serverConfigSchema = allEnv.transform((val, ctx) => {
         tokenEndpointAuthMethod: val.OAUTH_TOKEN_ENDPOINT_AUTH_METHOD,
         name: val.OAUTH_PROVIDER_NAME,
       },
+      mcp: {
+        enabled: val.MCP_SERVER_ENABLED,
+      },
       turnstile: {
         enabled: val.TURNSTILE_SITE_KEY !== undefined,
         siteKey: val.TURNSTILE_SITE_KEY,
@@ -433,8 +467,19 @@ const serverConfigSchema = allEnv.transform((val, ctx) => {
       openAIProxyUrl: val.OPENAI_PROXY_URL,
       openAITimeoutSec: val.OPENAI_TIMEOUT_SEC,
       openAIServiceTier: val.OPENAI_SERVICE_TIER,
-      openAIReasoningEffort: val.OPENAI_REASONING_EFFORT,
-      openAIImageReasoningEffort: val.OPENAI_IMAGE_REASONING_EFFORT,
+      // Default to low effort only for our default models on OpenAI itself, as
+      // non-reasoning models and other providers may reject the parameter.
+      openAIReasoningEffort:
+        val.OPENAI_REASONING_EFFORT ??
+        (!val.OPENAI_BASE_URL && val.INFERENCE_TEXT_MODEL === DEFAULT_TEXT_MODEL
+          ? ("low" as const)
+          : undefined),
+      openAIImageReasoningEffort:
+        val.OPENAI_IMAGE_REASONING_EFFORT ??
+        (!val.OPENAI_BASE_URL &&
+        val.INFERENCE_IMAGE_MODEL === DEFAULT_IMAGE_MODEL
+          ? ("low" as const)
+          : undefined),
       ollamaBaseUrl: val.OLLAMA_BASE_URL,
       ollamaKeepAlive: val.OLLAMA_KEEP_ALIVE,
       chatModel: val.CHAT_MODEL ?? val.INFERENCE_TEXT_MODEL,
@@ -624,7 +669,12 @@ const serverConfigSchema = allEnv.transform((val, ctx) => {
       webhookSecret: val.STRIPE_WEBHOOK_SECRET,
       priceId: val.STRIPE_PRICE_ID,
       yearlyPriceId: val.STRIPE_YEARLY_PRICE_ID,
+      apiBaseUrl: val.STRIPE_API_BASE_URL,
       isConfigured: !!val.STRIPE_SECRET_KEY && !!val.STRIPE_PUBLISHABLE_KEY,
+    },
+    referrals: {
+      enabled: val.REFERRALS_ENABLED,
+      rewardCheckIntervalSec: val.REFERRALS_REWARD_CHECK_INTERVAL_SEC,
     },
     revenueCat: {
       projectId: val.REVENUECAT_PROJECT_ID,
@@ -725,6 +775,15 @@ const serverConfigSchema = allEnv.transform((val, ctx) => {
     });
     return z.NEVER;
   }
+  if (obj.referrals.enabled && !obj.stripe.isConfigured) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message:
+        "To enable referrals (REFERRALS_ENABLED), Stripe must be configured",
+      fatal: true,
+    });
+    return z.NEVER;
+  }
   return obj;
 });
 
@@ -779,6 +838,9 @@ export const clientConfig = {
   },
   problemReports: {
     enabled: serverConfig.problemReports.enabled,
+  },
+  referrals: {
+    enabled: serverConfig.referrals.enabled,
   },
   serverVersion: serverConfig.serverVersion,
   disableNewReleaseCheck: serverConfig.disableNewReleaseCheck,
