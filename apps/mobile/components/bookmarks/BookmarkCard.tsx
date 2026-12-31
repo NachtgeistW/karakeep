@@ -5,6 +5,7 @@ import {
   useBulkSelection,
   useIsSelecting,
 } from "@/lib/bulkSelection";
+import { IMAGE_FADE } from "@/lib/imageFade";
 import useAppSettings from "@/lib/settings";
 import { buildApiHeaders } from "@/lib/utils";
 import { useWhoAmI } from "@karakeep/shared-react/hooks/users";
@@ -36,6 +37,7 @@ import {
 } from "@/lib/bookmarkDisplay";
 import { useColorScheme } from "@/lib/useColorScheme";
 
+import { useOptimisticBookmark } from "@karakeep/shared-react/hooks/optimistic-bookmarks";
 import { useTRPC } from "@karakeep/shared-react/trpc";
 import type { ZBookmark } from "@karakeep/shared/types/bookmarks";
 import { BookmarkTypes } from "@karakeep/shared/types/bookmarks";
@@ -112,6 +114,10 @@ function ExpandedLinkImage({ source }: { source: ImageSource }) {
         source={source}
         style={{ width: "100%", height: "100%" }}
         contentFit={fits ? "contain" : "cover"}
+        // iOS reloads the image to switch to "contain", and would crossfade from
+        // the cropped one. Android doesn't reload, and dropping the transition
+        // there can leave the image blank if it's resized during the fade.
+        transition={fits && Platform.OS === "ios" ? null : IMAGE_FADE}
         onLoad={({ source: { width, height } }) => {
           setFits(width / height < 1.3);
         }}
@@ -170,6 +176,7 @@ function useLinkCardContext({
             source={source}
             style={{ width: "100%", height: "100%" }}
             contentFit="cover"
+            transition={IMAGE_FADE}
           />
         ) : isCrawling ? (
           <Skeleton className="h-full w-full rounded-none" />
@@ -627,7 +634,7 @@ export default function BookmarkCard({
   bookmark: ZBookmark;
 }) {
   const api = useTRPC();
-  const { data: bookmark } = useQuery(
+  const { data } = useQuery(
     api.bookmarks.getBookmark.queryOptions(
       {
         bookmarkId: initialData.id,
@@ -644,6 +651,7 @@ export default function BookmarkCard({
       },
     ),
   );
+  const bookmark = useOptimisticBookmark(data);
 
   const router = useRouter();
   const { settings } = useAppSettings();

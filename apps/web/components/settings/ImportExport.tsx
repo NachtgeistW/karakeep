@@ -20,8 +20,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "@/lib/utils";
 import { AlertCircle, Download, ListFilter, Upload } from "lucide-react";
 
-import type { ImportSource } from "@karakeep/shared/import-export";
-import { parseImportFiles } from "@karakeep/shared/import-export";
+import type { ImportSource } from "@karakeep/shared/import-export/parsers";
 
 import { Label } from "../ui/label";
 import { ImportSessionsSection } from "./ImportSessionsSection";
@@ -233,6 +232,17 @@ function ImportSection() {
 
   const onFilesSelect = async (files: File[], source: ImportSource) => {
     setInvalidSource(null);
+    let parseImportFiles: (typeof import("@karakeep/shared/import-export/parsers"))["parseImportFiles"];
+    try {
+      ({ parseImportFiles } =
+        await import("@karakeep/shared/import-export/parsers"));
+    } catch {
+      toast({
+        description: t("common.something_went_wrong"),
+        variant: "destructive",
+      });
+      return;
+    }
     // Checked here so a wrong file gets an explanation next to its source. The
     // parser's own message is about the syntax of the file.
     let parsed;

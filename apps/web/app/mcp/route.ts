@@ -17,7 +17,11 @@ import { db } from "@karakeep/db";
 import { oauthConsents, users } from "@karakeep/db/schema";
 import { createMcpServer } from "@karakeep/mcp/src/server";
 import { createKarakeepClient } from "@karakeep/sdk";
-import { recordEventLogFailure, withEventLog } from "@karakeep/shared-server";
+import {
+  recordEventLogFailure,
+  withEventLog,
+  withEventLogSource,
+} from "@karakeep/shared-server";
 import serverConfig from "@karakeep/shared/config";
 import { Context } from "@karakeep/trpc";
 
@@ -96,7 +100,7 @@ async function handler(request: Request) {
           and(eq(oauthConsents.userId, sub), eq(oauthConsents.clientId, azp)),
         )
         .limit(1);
-      if (!grant) {
+      if (!grant || grant.user.blocked) {
         return rejectToken(request);
       }
       const client = createClient({
@@ -126,7 +130,9 @@ async function handler(request: Request) {
             },
           ),
         );
-      return createMcpHandler(server).fetch(request);
+      return withEventLogSource("mcp", () =>
+        createMcpHandler(server).fetch(request),
+      );
     },
     { resource: MCP_RESOURCE },
   )(request);

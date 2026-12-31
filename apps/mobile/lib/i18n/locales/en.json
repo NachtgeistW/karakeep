@@ -412,6 +412,7 @@
     "edit_list": "Edit List",
     "delete_list": "Delete List",
     "merge_list": "Merge List",
+    "change_parent": "Change Parent List",
     "merge_into_title": "Merge into “{{name}}”?",
     "merge_and_delete": "Merge and Delete",
     "merge_delete_message": "Bookmarks in “{{source}}” will be added to “{{target}}”. “{{source}}” will be deleted, and any lists nested inside it move to the top level.",
@@ -496,6 +497,7 @@
     "delete_article_unaffected": "The article itself won't be affected.",
     "open_in_article_hint": "Opens the article at this highlight",
     "show_in_article": "Show in Article",
+    "share_as_image": "Share as Image",
     "delete_highlight": "Delete Highlight",
     "actions_label": "Highlight actions",
     "dock_choose_color": "Choose a color to save",
@@ -732,6 +734,20 @@
     "asset_uploads": "Uploads",
     "asset_backups": "Backups"
   },
+  "onboarding": {
+    "settings_label": "How Karakeep Works",
+    "skip": "Skip",
+    "continue": "Continue",
+    "add_bookmark": "Add a Sample Bookmark",
+    "not_now": "Not Now",
+    "page_label": "Page {{page}} of {{total}}",
+    "save_title": "Keep What You Find",
+    "auto_tags_title": "Tags Are Automatic",
+    "tags_title": "Tag by Topic",
+    "lists_title": "Lists Are Up to You",
+    "smart_lists_title": "Manual or Smart",
+    "first_bookmark_title": "See It in Action"
+  },
   "share_sheet": {
     "title": "Save from Other Apps",
     "guide_title": "Save from Any App",
@@ -764,6 +780,9 @@
     "manage": "Manage",
     "error_title": "Oops!",
     "some_files_failed": "{{failed}} of {{total}} files couldn't be saved",
+    "limit_not_saved": "This wasn't saved",
+    "limit_upgrade_hint": "Upgrade to save more bookmarks",
+    "limit_delete_hint": "Delete some bookmarks to make room",
     "queued_title": "Saved offline",
     "queued_subtitle": "It'll be added to your collection once your server is reachable"
   },
