@@ -93,16 +93,18 @@ export default function BookmarkView() {
   );
 
   const {
-    data: bookmark,
+    data: cachedBookmark,
     error,
     refetch,
+    isError,
+    isFetchedAfterMount,
   } = useQuery(
     api.bookmarks.getBookmark.queryOptions(
+      // The same input as BookmarkCard, so this opens with what the card shows.
+      { bookmarkId: slug },
       {
-        bookmarkId: slug,
-        includeContent: false,
-      },
-      {
+        // The card can be older than its cache entry says.
+        refetchOnMount: "always",
         refetchInterval: (query) => {
           const data = query.state.data;
           if (!data) return false;
@@ -111,10 +113,18 @@ export default function BookmarkView() {
       },
     ),
   );
-  const displayedBookmark = bookmark ?? offlineArticle?.bookmark;
   const isOffline =
     connectionStatus === "device-offline" ||
     connectionStatus === "server-unreachable";
+  // The card's copy outlives a bookmark deleted elsewhere, and offline it can
+  // be stuck waiting for a crawl that has since finished.
+  const knownBookmark =
+    error?.data?.code === "NOT_FOUND" ? undefined : cachedBookmark;
+  const isStuckCrawling =
+    isOffline && !!knownBookmark && isBookmarkStillCrawling(knownBookmark);
+  const displayedBookmark = isStuckCrawling
+    ? (offlineArticle?.bookmark ?? knownBookmark)
+    : (knownBookmark ?? offlineArticle?.bookmark);
   let defaultLinkType: BookmarkLinkType =
     settings.defaultBookmarkView === "externalBrowser"
       ? "browser"
@@ -134,7 +144,13 @@ export default function BookmarkView() {
       ? "reader"
       : (pickedLinkType ?? defaultLinkType);
 
-  if (!displayedBookmark) {
+  if (
+    !displayedBookmark ||
+    // Only the live page can be shown without the crawl.
+    (isStuckCrawling &&
+      !offlineArticle &&
+      displayedBookmarkLinkType !== "browser")
+  ) {
     return <QueryPageState error={error} onRetry={refetch} />;
   }
 
@@ -154,28 +170,39 @@ export default function BookmarkView() {
     case BookmarkTypes.TEXT:
       // An untitled note's first line is right there in the body.
       title = displayedBookmark.title?.trim() || t("bookmarks.note_title");
-      comp = <BookmarkTextView bookmark={displayedBookmark} />;
+      comp = (
+        <BookmarkTextView
+          bookmark={displayedBookmark}
+          // Editing the card's copy could save over newer text, so wait for a
+          // successful refresh unless there's no connection to get one.
+          canEdit={isOffline || (isFetchedAfterMount && !isError)}
+        />
+      );
       break;
     case BookmarkTypes.ASSET:
       title = displayedBookmark.title ?? displayedBookmark.content.fileName;
       comp = <BookmarkAssetView bookmark={displayedBookmark} />;
       break;
   }
+  // These views open under the bookmark's image, with its title on top.
+  const hasOwnHeading =
+    displayedBookmark.content.type === BookmarkTypes.LINK &&
+    (displayedBookmarkLinkType === "reader" ||
+      displayedBookmarkLinkType === "overview");
   // A live web page has its own fixed footers and banners, which a floating
   // toolbar would cover, so it gets its own space instead.
   const hostsThirdPartyPage =
-    displayedBookmark.content.type === BookmarkTypes.LINK &&
-    displayedBookmarkLinkType !== "reader";
+    displayedBookmark.content.type === BookmarkTypes.LINK && !hasOwnHeading;
 
   // Known before the reader opens: making the header transparent later would
   // resize the page, which loses its scroll position on Android.
   const linkImage =
     displayedBookmark.content.type === BookmarkTypes.LINK &&
-    displayedBookmarkLinkType === "reader" &&
+    hasOwnHeading &&
     !isBookmarkStillCrawling(displayedBookmark)
       ? getBookmarkLinkImageUrl(displayedBookmark.content)
       : null;
-  const readerImage = linkImage?.url === unusableImageUrl ? null : linkImage;
+  const headingImage = linkImage?.url === unusableImageUrl ? null : linkImage;
 
   // A light sidebar shares the status bar with the image, so next to one the
   // image fades to light instead of dark.
@@ -199,17 +226,14 @@ export default function BookmarkView() {
       )}
       <Stack.Screen
         options={{
-          // The reader shows the title itself once the article's heading scrolls away.
-          ...(displayedBookmark.content.type === BookmarkTypes.LINK &&
-          displayedBookmarkLinkType === "reader"
-            ? {}
-            : { headerTitle: title ?? "" }),
-          headerTransparent: !!readerImage,
+          // These show the title themselves once their heading scrolls away.
+          ...(hasOwnHeading ? {} : { headerTitle: title ?? "" }),
+          headerTransparent: !!headingImage,
           // Before iOS 26, the app's transparent headers blur what's below them.
           headerBlurEffect: isIOS26 ? undefined : "none",
           // A background colour set through headerStyle is see-through on iOS 26.
           headerBackground:
-            readerImage && !isHeaderOverImage
+            headingImage && !isHeaderOverImage
               ? () => <View className="flex-1 bg-background" />
               : undefined,
           ...(Platform.OS === "ios" && {
@@ -255,8 +279,8 @@ export default function BookmarkView() {
       />
       <ReaderChromeContext.Provider
         value={{
-          image: readerImage,
-          onImageUnusable: () => setUnusableImageUrl(readerImage?.url ?? null),
+          image: headingImage,
+          onImageUnusable: () => setUnusableImageUrl(headingImage?.url ?? null),
           setHeaderOverImage: setIsHeaderOverImage,
           setToolbarHidden: setIsChromeHidden,
         }}

@@ -9,7 +9,7 @@ import { execa } from "execa";
 import { fetchWithProxy, matchesNoProxy, validateUrl } from "../../network";
 // patchright is a drop-in Playwright fork that drives Chrome without enabling
 // the CDP Runtime domain, the most widely checked automation signal.
-import {
+import type {
   Browser,
   BrowserContext,
   BrowserContextOptions,
@@ -68,9 +68,13 @@ import { downloadBanner } from "./banner";
 import { decodeHtml } from "./decodeHtml";
 import { isLikelyChallengePage } from "../utils/html/interstitials";
 import { runParseSubprocess } from "../utils/html/parseSubprocess";
+import { getSiteAdapters } from "../utils/html/sites";
 import { installRedirectGuard } from "../utils/redirectGuard";
 import { subprocessEnv } from "../utils/subprocessEnv";
 import { CAPTURED_ASSETS, span, traced } from "./common";
+
+const SITE_CONTENT_TIMEOUT_MS = 15_000;
+const SITE_CONTENT_SETTLE_MS = 1000;
 
 let initPromise: Promise<void> | null = null;
 
@@ -413,7 +417,6 @@ export const crawlPage = traced(
 
     trackContext(jobId, context);
     let page: Page | undefined;
-    let cleanupAbortListener: (() => void) | undefined;
     try {
       const globalCookies = getGlobalCookies();
       if (globalCookies.length > 0) {
@@ -423,7 +426,6 @@ export const crawlPage = traced(
 
       const setup = await setupPage(ctx, context, proxyConfig);
       page = setup.page;
-      cleanupAbortListener = setup.cleanupAbortListener;
 
       // page is guaranteed to be assigned here; alias to a const for
       // TypeScript narrowing so the rest of the try block sees `Page`.
@@ -495,6 +497,8 @@ export const crawlPage = traced(
         ),
       );
 
+      await waitForSiteContent(ctx, activePage);
+
       log.info(`Finished waiting for the page to load.`);
 
       const [htmlContent, screenshot, pdf] = await capturePageAssets(
@@ -511,11 +515,52 @@ export const crawlPage = traced(
         url: activePage.url(),
       };
     } finally {
-      cleanupAbortListener?.();
       await closePageAndContext(ctx, page, context, browser);
     }
   },
 );
+
+/**
+ * Waits for the content of sites that can still be on a loading screen after
+ * the page load wait (see `SiteAdapter.readySelector`). Gives up after
+ * SITE_CONTENT_TIMEOUT_MS, and the page is captured as it is.
+ */
+async function waitForSiteContent(
+  { abortSignal, log }: CrawlContext,
+  page: Page,
+): Promise<void> {
+  const selector = getSiteAdapters(page.url()).find(
+    (adapter) => adapter.readySelector,
+  )?.readySelector;
+  if (!selector) {
+    return;
+  }
+  const isReady = await page
+    .locator(selector)
+    .count()
+    .then((count) => count > 0)
+    // The page is navigating.
+    .catch(() => false);
+  if (isReady) {
+    return;
+  }
+  log.info(`The page is still on its loading screen. Waiting for its content.`);
+  const { error } = await tryCatch(
+    raceWith<unknown>(
+      page
+        .locator(selector)
+        .first()
+        .waitFor({ state: "attached", timeout: SITE_CONTENT_TIMEOUT_MS })
+        // Let the images and the rest of the content load.
+        .then(() => page.waitForTimeout(SITE_CONTENT_SETTLE_MS)),
+      abortRace(abortSignal),
+    ),
+  );
+  abortSignal.throwIfAborted();
+  if (error) {
+    log.warn(`The page's content didn't show up: ${error}`);
+  }
+}
 
 async function getBrowserInstance(): Promise<Browser | undefined> {
   return serverConfig.crawler.browserConnectOnDemand
@@ -628,7 +673,7 @@ async function renderPrecrawledArchiveScreenshot(
 
 /**
  * Creates and configures the page: redirect guard, adblocking, dialog
- * auto-dismissal, media/SSRF request blocking, and abort wiring.
+ * auto-dismissal and media/SSRF request blocking.
  */
 async function setupPage(
   ctx: CrawlContext,
@@ -637,7 +682,6 @@ async function setupPage(
 ): Promise<{
   page: Page;
   autoconsent: AutoconsentState | undefined;
-  cleanupAbortListener: () => void;
 }> {
   const { jobId, abortSignal, log } = ctx;
   // Create a new page in the context
@@ -650,7 +694,7 @@ async function setupPage(
   );
 
   // Apply ad blocking
-  const globalBlocker = getGlobalBlocker();
+  const globalBlocker = await getGlobalBlocker(abortSignal);
   if (globalBlocker) {
     await globalBlocker.enableBlockingInPage(nextPage);
   }
@@ -665,6 +709,8 @@ async function setupPage(
 
   // Block audio/video resources and disallowed sub-requests
   await nextPage.route("**/*", async (route) => {
+    // The page keeps running until it's closed, so keep blocking its requests
+    // after an abort instead of removing this route.
     if (abortSignal.aborted) {
       await route.abort("aborted");
       return;
@@ -709,25 +755,7 @@ async function setupPage(
   // enabled and the bundle loaded.
   const autoconsent = await installAutoconsent(nextPage, cdpSession, jobId);
 
-  // On abort, immediately stop intercepting requests so that
-  // in-flight route handlers don't block page/context closure.
-  const onAbort = () => {
-    cdpSession?.detach().catch(() => {
-      // Ignore errors — the session may already be detached.
-    });
-    nextPage.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {
-      // Ignore errors — the page may already be closed.
-    });
-  };
-  abortSignal.addEventListener("abort", onAbort, { once: true });
-
-  return {
-    page: nextPage,
-    autoconsent,
-    cleanupAbortListener: () => {
-      abortSignal.removeEventListener("abort", onAbort);
-    },
-  };
+  return { page: nextPage, autoconsent };
 }
 
 /**

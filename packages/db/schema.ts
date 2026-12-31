@@ -17,6 +17,7 @@ import { API_KEY_FULL_ACCESS_SCOPE } from "@karakeep/shared/types/apiKeys";
 import { AssetTypes } from "@karakeep/shared/types/assets";
 import { BookmarkTypes } from "@karakeep/shared/types/bookmarks";
 import type { ZReaderViewReason } from "@karakeep/shared/types/bookmarks";
+import type { ZSidebarListOrder } from "@karakeep/shared/types/users";
 
 function createdAtField(colName = "createdAt") {
   return integer(colName, { mode: "timestamp" })
@@ -64,6 +65,7 @@ export const users = sqliteTable("user", {
     .$onUpdate(() => new Date()),
 
   // Admin Only Settings
+  blocked: integer("blocked", { mode: "boolean" }).notNull().default(false),
   bookmarkQuota: integer("bookmarkQuota"),
   storageQuota: integer("storageQuota"),
   browserCrawlingEnabled: integer("browserCrawlingEnabled", {
@@ -85,6 +87,9 @@ export const users = sqliteTable("user", {
   })
     .notNull()
     .default("show"),
+  sidebarListOrder: text("sidebarListOrder", {
+    mode: "json",
+  }).$type<ZSidebarListOrder>(),
   timezone: text("timezone").default("UTC"),
 
   // Backup Settings
@@ -861,11 +866,17 @@ export const listCollaborators = sqliteTable(
     addedBy: text("addedBy").references(() => users.id, {
       onDelete: "set null",
     }),
+    // Where the collaborator placed the list in their own hierarchy. It's
+    // always one of the collaborator's own lists.
+    parentId: text("parentId").references(() => bookmarkLists.id, {
+      onDelete: "set null",
+    }),
   },
   (lc) => [
     unique().on(lc.listId, lc.userId),
     index("listCollaborators_listId_idx").on(lc.listId),
     index("listCollaborators_userId_idx").on(lc.userId),
+    index("listCollaborators_parentId_idx").on(lc.parentId),
   ],
 );
 

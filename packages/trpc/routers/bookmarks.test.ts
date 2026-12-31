@@ -1,3 +1,5 @@
+import type { TRPCError } from "@trpc/server";
+import { getErrorShape } from "@trpc/server/unstable-core-do-not-import";
 import { eq } from "drizzle-orm";
 import {
   afterEach,
@@ -974,6 +976,67 @@ describe("Bookmark Routes", () => {
     expect(bookmark3User1.alreadyExists).toEqual(false);
   });
 
+  test<CustomTestContext>("strips tracking params from links and dedups on the clean URL", async ({
+    apiCallers,
+  }) => {
+    const api = apiCallers[0].bookmarks;
+    const first = await api.createBookmark({
+      url: "https://example.com/post?id=1&utm_source=newsletter",
+      type: BookmarkTypes.LINK,
+    });
+    assert(first.content.type === BookmarkTypes.LINK);
+    expect(first.content.url).toEqual("https://example.com/post?id=1");
+
+    const second = await api.createBookmark({
+      url: "https://example.com/post?fbclid=abc&id=1",
+      type: BookmarkTypes.LINK,
+    });
+    expect(second.alreadyExists).toEqual(true);
+    expect(second.id).toEqual(first.id);
+
+    const bareHost = await api.createBookmark({
+      url: "https://example.com?utm_source=rss",
+      type: BookmarkTypes.LINK,
+    });
+    const bareHostAgain = await api.createBookmark({
+      url: "https://example.com",
+      type: BookmarkTypes.LINK,
+    });
+    expect(bareHostAgain.alreadyExists).toEqual(true);
+    expect(bareHostAgain.id).toEqual(bareHost.id);
+
+    expect(
+      (
+        await api.checkUrl({
+          url: "https://example.com/post?id=1&gclid=xyz",
+        })
+      ).bookmarkId,
+    ).toEqual(first.id);
+  });
+
+  test<CustomTestContext>("dedups against links saved with tracking params before they were stripped", async ({
+    apiCallers,
+    db,
+  }) => {
+    const api = apiCallers[0].bookmarks;
+    const legacyUrl = "https://example.com/post?utm_source=rss&id=1";
+    const legacy = await api.createBookmark({
+      url: "https://example.com/post?id=1",
+      type: BookmarkTypes.LINK,
+    });
+    await db
+      .update(bookmarkLinks)
+      .set({ url: legacyUrl })
+      .where(eq(bookmarkLinks.id, legacy.id));
+
+    const resaved = await api.createBookmark({
+      url: legacyUrl,
+      type: BookmarkTypes.LINK,
+    });
+    expect(resaved.alreadyExists).toEqual(true);
+    expect(resaved.id).toEqual(legacy.id);
+  });
+
   test<CustomTestContext>("re-saving a link restores and refreshes the existing bookmark", async ({
     apiCallers,
     db,
@@ -1663,6 +1726,44 @@ describe("Bookmark Routes", () => {
       );
     });
 
+    test<CustomTestContext>("tells clients which quota they ran into", async ({
+      apiCallers,
+      db,
+    }) => {
+      // Importing the router up front would load it before the queue mocks.
+      const { appRouter } = await import("./_app");
+      const api = apiCallers[0].bookmarks;
+      const errorShapeOf = async (request: Promise<unknown>) => {
+        const error = await request.then(
+          () => assert.fail("Expected the request to fail"),
+          (e: TRPCError) => e,
+        );
+        return getErrorShape({
+          config: appRouter._def._config,
+          error,
+          type: "mutation",
+          path: "bookmarks.createBookmark",
+          input: undefined,
+          ctx: undefined,
+        });
+      };
+
+      await db.update(users).set({ bookmarkQuota: 0 });
+      // The message and the code are what older clients rely on.
+      expect(
+        await errorShapeOf(
+          api.createBookmark({ type: BookmarkTypes.TEXT, text: "note" }),
+        ),
+      ).toMatchObject({
+        message: "Bookmark quota exceeded. You can only have 0 bookmarks.",
+        data: { code: "FORBIDDEN", httpStatus: 403, bookmarkQuota: 0 },
+      });
+
+      expect(
+        await errorShapeOf(api.getBookmark({ bookmarkId: "missing" })),
+      ).toMatchObject({ data: { code: "NOT_FOUND", bookmarkQuota: null } });
+    });
+
     test<CustomTestContext>("create bookmark with quota limit - different types", async ({
       apiCallers,
       db,
@@ -2215,6 +2316,136 @@ describe("Bookmark Routes", () => {
         url: "https://example.com/page#section",
       });
       expect(result.bookmarkId).toEqual(bookmark.id);
+    });
+
+    test<CustomTestContext>("matches links saved with tracking params", async ({
+      apiCallers,
+      db,
+    }) => {
+      const api = apiCallers[0].bookmarks;
+      const bookmark = await api.createBookmark({
+        url: "https://example.com/page",
+        type: BookmarkTypes.LINK,
+      });
+      // Links saved before tracking params were stripped still carry them.
+      await db
+        .update(bookmarkLinks)
+        .set({ url: "https://example.com/page?utm_source=rss" })
+        .where(eq(bookmarkLinks.id, bookmark.id));
+
+      const result = await api.checkUrl({
+        url: "https://example.com/page?utm_source=rss",
+      });
+      expect(result.bookmarkId).toEqual(bookmark.id);
+
+      // Tracking params before the real ones, so the cleaned URL isn't a
+      // prefix of the stored one.
+      await db
+        .update(bookmarkLinks)
+        .set({ url: "https://example.com/page?utm_source=rss&id=1" })
+        .where(eq(bookmarkLinks.id, bookmark.id));
+      expect(
+        (
+          await api.checkUrl({
+            url: "https://example.com/page?utm_source=rss&id=1",
+          })
+        ).bookmarkId,
+      ).toEqual(bookmark.id);
+    });
+
+    test<CustomTestContext>("only matches URL variants of the same page", async ({
+      apiCallers,
+      db,
+    }) => {
+      const [api, otherApi] = apiCallers.map((c) => c.bookmarks);
+      const bookmark = await api.createBookmark({
+        url: "https://placeholder.example.com",
+        type: BookmarkTypes.LINK,
+      });
+
+      const cases: [stored: string, checked: string, matches: boolean][] = [
+        ["https://example.com/page/", "https://example.com/page", true],
+        ["https://example.com/page#a", "https://example.com/page", true],
+        ["https://example.com/page/#a", "https://example.com/page#b", true],
+        ["https://example.com/page?fbclid=1", "https://example.com/page", true],
+        [
+          "https://example.com/page/?utm_source=rss&gclid=1#a",
+          "https://example.com/page",
+          true,
+        ],
+        [
+          "https://example.com/page?id=1#a",
+          "https://example.com/page?id=1",
+          true,
+        ],
+        [
+          "https://example.com/page?id=1&utm_source=rss",
+          "https://example.com/page?id=1",
+          true,
+        ],
+        [
+          "https://example.com/page/?id=1",
+          "https://example.com/page/?id=1",
+          true,
+        ],
+        [
+          "https://example.com/page/?id=1&utm_source=rss#a",
+          "https://example.com/page?id=1",
+          true,
+        ],
+        [
+          "https://example.com/page?id=1",
+          "https://example.com/page/?id=1",
+          true,
+        ],
+        [
+          "https://example.com/page?id=1/",
+          "https://example.com/page?id=1",
+          false,
+        ],
+        ["https://example.com/", "https://example.com", true],
+        ["https://example.com", "https://example.com/", true],
+        ["https://example.com#a", "https://example.com/", true],
+        ["https://example.com?utm_source=rss", "https://example.com/", true],
+        ["https://example.com?id=1", "https://example.com/?id=1", true],
+        ["https://example.community/", "https://example.com/", false],
+        ["https://example.com/#a", "https://example.com/", true],
+        ["https://example.com/?utm_source=rss", "https://example.com/", true],
+        ["https://example.com/page", "https://example.com/", false],
+        ["https://example.com/?id=1", "https://example.com/", false],
+        ["https://example.com/page?id=1", "https://example.com/page", false],
+        [
+          "https://example.com/page?utm_source=rss&id=1",
+          "https://example.com/page",
+          false,
+        ],
+        ["https://example.com/page/sub", "https://example.com/page", false],
+        [
+          "https://example.com/page?id=12",
+          "https://example.com/page?id=1",
+          false,
+        ],
+        [
+          "https://example.com/page?id=1&b=2",
+          "https://example.com/page?id=1",
+          false,
+        ],
+      ];
+      for (const [stored, checked, matches] of cases) {
+        // Set the URL directly, as tracking params are stripped on creation.
+        await db
+          .update(bookmarkLinks)
+          .set({ url: stored })
+          .where(eq(bookmarkLinks.id, bookmark.id));
+
+        const message = `stored ${stored}, checked ${checked}`;
+        expect(await api.checkUrl({ url: checked }), message).toEqual({
+          bookmarkId: matches ? bookmark.id : null,
+        });
+        expect(await otherApi.checkUrl({ url: checked }), message).toEqual({
+          bookmarkId: null,
+        });
+      }
     });
 
     test<CustomTestContext>("does not match different URLs on same domain", async ({

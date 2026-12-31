@@ -275,6 +275,20 @@ export default function Dashboard() {
             }}
           />
           <Stack.Screen
+            name="lists/[slug]/parent"
+            options={{
+              ...formSheetSurfaceOptions,
+              headerTitle: t("headers.parent_list"),
+              headerLargeTitle: false,
+              headerTransparent: false,
+              presentation: Platform.select({
+                ios: "formSheet" as const,
+                default: "modal" as const,
+              }),
+              sheetGrabberVisible: true,
+            }}
+          />
+          <Stack.Screen
             name="lists/select-parent"
             options={{
               ...formSheetSurfaceOptions,
@@ -338,6 +352,16 @@ export default function Dashboard() {
               ...sidebarToggleOptions,
               headerTitle: t("lists_tab.archive"),
               headerRight: () => <BookmarkListHeader />,
+            }}
+          />
+          <Stack.Screen
+            name="onboarding"
+            options={{
+              headerShown: false,
+              presentation: Platform.select({
+                ios: "fullScreenModal" as const,
+                default: "modal" as const,
+              }),
             }}
           />
           <Stack.Screen
